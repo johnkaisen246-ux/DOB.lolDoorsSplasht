@@ -1,0 +1,545 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+for _, name in ipairs({ "QuixoteShootGui", "QuixoteMM2ESP" }) do
+	local oldGui = playerGui:FindFirstChild(name)
+	if oldGui then oldGui:Destroy() end
+	local oldFolder = Workspace:FindFirstChild(name)
+	if oldFolder then oldFolder:Destroy() end
+end
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+
+local window = Rayfield:CreateWindow({
+	name = "Quixote hub",
+	subtitle = "Loading EXP",
+	sidebarLayout = true,
+})
+
+local HomeTab = window:CreateTab({ name = "Home", icon = 93364949241311 })
+local ESPTab = window:CreateTab({ name = "ESP", icon = 93364949241311 })
+local MiscTab = window:CreateTab({ name = "Misc", icon = 93364949241311 })
+
+local SHOOT_THUMB_ID = "rbxthumb://type=Asset&id=125380272530624&w=420&h=420"
+
+local Config = {
+	AutoSprint = false,
+	SprintSpeed = 24,
+	NormalSpeed = 16,
+	ShootMurderer = false,
+	LockButton = false,
+	LeadTime = 0.11,
+	AimPartMode = "Smart",
+	ESPEnabled = false,
+	InfJump = false,
+	SpeedEnabled = false,
+	CustomSpeed = 24,
+}
+
+-- ==========================================
+-- IMPROVED MM2 AIM + SHOOT
+-- ==========================================
+local function getPlayerChar(plr)
+	return plr.Character or Workspace:FindFirstChild(plr.Name)
+end
+
+local function getShootRemote(timeout)
+	local deadline = os.clock() + (timeout or 0.35)
+	repeat
+		local char = getPlayerChar(player)
+		local gun = char and char:FindFirstChild("Gun")
+		if gun and gun:FindFirstChild("Shoot") then
+			return gun.Shoot, gun
+		end
+		task.wait(0.03)
+	until os.clock() >= deadline
+
+	local char = getPlayerChar(player)
+	local gun = char and char:FindFirstChild("Gun")
+	return gun and gun:FindFirstChild("Shoot"), gun
+end
+
+local function equipGun()
+	local char = getPlayerChar(player)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local bp = player:FindFirstChild("Backpack")
+	if not char or not hum then return nil end
+
+	local equipped = char:FindFirstChild("Gun")
+	if equipped and equipped:IsA("Tool") then
+		return equipped
+	end
+
+	if bp then
+		local gun = bp:FindFirstChild("Gun")
+		if gun and gun:IsA("Tool") then
+			hum:EquipTool(gun)
+			local t0 = os.clock()
+			repeat
+				task.wait(0.02)
+				equipped = char:FindFirstChild("Gun")
+			until equipped or (os.clock() - t0) >= 0.35
+			return equipped or gun
+		end
+	end
+
+	return nil
+end
+
+local function getPlayerRole(plr)
+	local char = getPlayerChar(plr)
+	local bp = plr:FindFirstChild("Backpack")
+
+	if (bp and bp:FindFirstChild("Knife")) or (char and char:FindFirstChild("Knife")) then
+		return "Murderer"
+	end
+	if (bp and bp:FindFirstChild("Gun")) or (char and char:FindFirstChild("Gun")) then
+		return "Sheriff"
+	end
+
+	local roleAttr = plr:GetAttribute("Role") or (char and char:GetAttribute("Role"))
+	if type(roleAttr) == "string" then
+		local low = string.lower(roleAttr)
+		if string.find(low, "murd", 1, true) then return "Murderer" end
+		if string.find(low, "sher", 1, true) then return "Sheriff" end
+	end
+
+	return "Innocent"
+end
+
+local function pickAimPart(char)
+	if not char then return nil end
+	local head = char:FindFirstChild("Head")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+
+	if Config.AimPartMode == "Head" and head then
+		return head
+	elseif Config.AimPartMode == "HRP" and hrp then
+		return hrp
+	end
+
+	if head and hrp then
+		local camPos = Workspace.CurrentCamera.CFrame.Position
+		local dist = (hrp.Position - camPos).Magnitude
+		if dist < 28 then
+			return head
+		end
+	end
+
+	return hrp or head or torso
+end
+
+local function getMurdererTarget()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and getPlayerRole(plr) == "Murderer" then
+			local char = getPlayerChar(plr)
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if char and (not hum or hum.Health > 0) then
+				local part = pickAimPart(char)
+				if part then
+					return plr, char, part
+				end
+			end
+		end
+	end
+	return nil, nil, nil
+end
+
+local function computePredictedPosition(targetPart, char)
+	local basePos = targetPart.Position
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local vel = targetPart.AssemblyLinearVelocity
+
+	if (vel == nil or vel.Magnitude < 0.25) and hrp then
+		vel = hrp.AssemblyLinearVelocity
+	end
+	if not vel then
+		vel = Vector3.zero
+	end
+
+	local leadVel = Vector3.new(vel.X, vel.Y * 0.45, vel.Z)
+	return basePos + (leadVel * Config.LeadTime)
+end
+
+local function fireAtMurderer()
+	equipGun()
+	local shootRemote, gun = getShootRemote(0.35)
+	local _, murChar, targetPart = getMurdererTarget()
+	if not targetPart or not shootRemote then return end
+
+	local myChar = getPlayerChar(player)
+	local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	local handle = gun and gun:FindFirstChild("Handle")
+
+	local originPos = (handle and handle:IsA("BasePart") and handle.Position)
+		or (myHRP and myHRP.Position)
+		or Workspace.CurrentCamera.CFrame.Position
+
+	local aimPos = computePredictedPosition(targetPart, murChar)
+
+	if myHRP then
+		local flatLook = Vector3.new(aimPos.X, myHRP.Position.Y, aimPos.Z)
+		if (flatLook - Vector3.new(myHRP.Position.X, myHRP.Position.Y, myHRP.Position.Z)).Magnitude > 0.05 then
+			myHRP.CFrame = CFrame.lookAt(myHRP.Position, flatLook)
+		end
+	end
+
+	originPos = (handle and handle:IsA("BasePart") and handle.Position)
+		or (myHRP and myHRP.Position)
+		or originPos
+
+	local originCF = CFrame.lookAt(originPos, aimPos)
+	local targetCF = CFrame.new(aimPos)
+
+	pcall(function()
+		shootRemote:FireServer(originCF, targetCF)
+	end)
+end
+
+-- ==========================================
+-- RBXTHUMB SHOOT BUTTON + LOCK TOGGLE
+-- ==========================================
+local ShootGui = nil
+local ShootButton = nil
+local LockBadge = nil
+
+local function refreshButtonLockVisual()
+	if not ShootButton or not LockBadge then return end
+	if Config.LockButton then
+		LockBadge.Text = "LOCKED"
+		LockBadge.TextColor3 = Color3.fromRGB(255, 110, 110)
+	else
+		LockBadge.Text = "DRAG"
+		LockBadge.TextColor3 = Color3.fromRGB(120, 255, 165)
+	end
+end
+
+local function setShootButtonVisible(visible)
+	if visible then
+		if ShootGui and ShootGui.Parent then
+			ShootGui.Enabled = true
+			refreshButtonLockVisual()
+			return
+		end
+
+		ShootGui = Instance.new("ScreenGui")
+		ShootGui.Name = "QuixoteShootGui"
+		ShootGui.ResetOnSpawn = false
+		ShootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		ShootGui.Parent = playerGui
+
+		local btn = Instance.new("ImageButton")
+		btn.Name = "Shoot"
+		btn.Size = UDim2.new(0, 178, 0, 54)
+		btn.Position = UDim2.new(0.7, 0, 0.64, 0)
+		btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		btn.BackgroundTransparency = 0
+		btn.BorderSizePixel = 0
+		btn.Image = SHOOT_THUMB_ID
+		btn.ScaleType = Enum.ScaleType.Stretch
+		btn.Parent = ShootGui
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(18, 18, 20)
+		stroke.Thickness = 2
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Parent = btn
+
+		local badge = Instance.new("TextLabel")
+		badge.Name = "LockStateBadge"
+		badge.Size = UDim2.new(0, 46, 0, 14)
+		badge.Position = UDim2.new(1, -52, 0, 2)
+		badge.BackgroundColor3 = Color3.fromRGB(15, 16, 20)
+		badge.BackgroundTransparency = 0.25
+		badge.BorderSizePixel = 0
+		badge.Font = Enum.Font.GothamBold
+		badge.TextSize = 8
+		badge.Text = Config.LockButton and "LOCKED" or "DRAG"
+		badge.TextColor3 = Config.LockButton and Color3.fromRGB(255, 110, 110) or Color3.fromRGB(120, 255, 165)
+		badge.Parent = btn
+		Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
+
+		ShootButton = btn
+		LockBadge = badge
+
+		local dragging = false
+		local dragInput = nil
+		local dragStart = Vector2.zero
+		local startPos = btn.Position
+		local movedDistance = 0
+
+		btn.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+				movedDistance = 0
+				if Config.LockButton then
+					dragging = false
+					return
+				end
+				dragging = true
+				dragInput = input
+				dragStart = Vector2.new(input.Position.X, input.Position.Y)
+				startPos = btn.Position
+
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then
+						if dragInput == input then
+							dragging = false
+							dragInput = nil
+						end
+					end
+				end)
+			end
+		end)
+
+		btn.InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+				if dragging and input == dragInput and not Config.LockButton then
+					local cur = Vector2.new(input.Position.X, input.Position.Y)
+					local delta = cur - dragStart
+					movedDistance = math.max(movedDistance, delta.Magnitude)
+					btn.Position = UDim2.new(
+						startPos.X.Scale,
+						startPos.X.Offset + delta.X,
+						startPos.Y.Scale,
+						startPos.Y.Offset + delta.Y
+					)
+				end
+			end
+		end)
+
+		UserInputService.InputChanged:Connect(function(input)
+			if dragging and input == dragInput and not Config.LockButton then
+				local cur = Vector2.new(input.Position.X, input.Position.Y)
+				local delta = cur - dragStart
+				movedDistance = math.max(movedDistance, delta.Magnitude)
+				btn.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end)
+
+		btn.Activated:Connect(function()
+			if movedDistance <= 10 then
+				fireAtMurderer()
+			end
+		end)
+	elseif ShootGui then
+		ShootGui.Enabled = false
+	end
+end
+
+-- ==========================================
+-- ESP (MURDERER / SHERIFF / INNOCENTS)
+-- ==========================================
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "QuixoteMM2ESP"
+ESPFolder.Parent = Workspace
+
+local RoleColors = {
+	Murderer = Color3.fromRGB(255, 55, 70),
+	Sheriff = Color3.fromRGB(65, 155, 255),
+	Innocent = Color3.fromRGB(65, 235, 120),
+}
+
+local ESPCache = {}
+
+local function clearPlayerESP(plr)
+	local entry = ESPCache[plr]
+	if entry then
+		if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
+		if entry.Billboard then pcall(function() entry.Billboard:Destroy() end) end
+		ESPCache[plr] = nil
+	end
+end
+
+local function clearAllESP()
+	for plr in pairs(ESPCache) do
+		clearPlayerESP(plr)
+	end
+end
+
+local function updateESP()
+	if not Config.ESPEnabled then
+		clearAllESP()
+		return
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			local char = getPlayerChar(plr)
+			local hrp = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+			if char and hrp and hum and hum.Health > 0 then
+				local role = getPlayerRole(plr)
+				local col = RoleColors[role] or RoleColors.Innocent
+
+				local entry = ESPCache[plr]
+				if not entry then
+					local hl = Instance.new("Highlight")
+					hl.Name = "QuixoteHL_" .. plr.Name
+					hl.Adornee = char
+					hl.FillTransparency = 0.55
+					hl.OutlineTransparency = 0
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.Parent = ESPFolder
+
+					local bb = Instance.new("BillboardGui")
+					bb.Name = "QuixoteTag_" .. plr.Name
+					bb.Adornee = hrp
+					bb.Size = UDim2.new(0, 140, 0, 24)
+					bb.StudsOffset = Vector3.new(0, 3.2, 0)
+					bb.AlwaysOnTop = true
+					bb.Parent = ESPFolder
+
+					local bg = Instance.new("Frame")
+					bg.Size = UDim2.new(1, 0, 1, 0)
+					bg.BackgroundColor3 = Color3.fromRGB(14, 15, 20)
+					bg.BackgroundTransparency = 0.25
+					bg.BorderSizePixel = 0
+					bg.Parent = bb
+					Instance.new("UICorner", bg).CornerRadius = UDim.new(0, 6)
+
+					local st = Instance.new("UIStroke")
+					st.Name = "TagStroke"
+					st.Thickness = 1.2
+					st.Parent = bg
+
+					local lbl = Instance.new("TextLabel")
+					lbl.Size = UDim2.new(1, -6, 1, 0)
+					lbl.Position = UDim2.new(0, 3, 0, 0)
+					lbl.BackgroundTransparency = 1
+					lbl.Font = Enum.Font.GothamBold
+					lbl.TextSize = 11
+					lbl.TextStrokeTransparency = 0.25
+					lbl.Parent = bg
+
+					entry = { Highlight = hl, Billboard = bb, Label = lbl, Stroke = st }
+					ESPCache[plr] = entry
+				else
+					entry.Highlight.Adornee = char
+					entry.Billboard.Adornee = hrp
+				end
+
+				entry.Highlight.FillColor = col
+				entry.Highlight.OutlineColor = col
+				entry.Label.TextColor3 = col
+				entry.Stroke.Color = col
+				entry.Label.Text = string.format("%s [%s]", plr.Name, string.upper(role))
+			else
+				clearPlayerESP(plr)
+			end
+		end
+	end
+end
+
+Players.PlayerRemoving:Connect(clearPlayerESP)
+
+-- ==========================================
+-- TABS
+-- ==========================================
+HomeTab:CreateToggle({
+	name = "Auto Sprint",
+	callback = function(value)
+		Config.AutoSprint = value
+	end,
+})
+
+HomeTab:CreateToggle({
+	name = "Shoot Murderer",
+	callback = function(value)
+		Config.ShootMurderer = value
+		setShootButtonVisible(value)
+	end,
+})
+
+HomeTab:CreateToggle({
+	name = "Lock button",
+	callback = function(value)
+		Config.LockButton = value
+		refreshButtonLockVisual()
+	end,
+})
+
+HomeTab:CreateSlider({
+	name = "Aim Lead (ms x100)",
+	range = { 0, 30 },
+	increment = 1,
+	currentValue = 11,
+	callback = function(value)
+		Config.LeadTime = value / 100
+	end,
+})
+
+ESPTab:CreateToggle({
+	name = "ESP Murderer / Sheriff / Innocents",
+	callback = function(value)
+		Config.ESPEnabled = value
+		updateESP()
+	end,
+})
+
+MiscTab:CreateToggle({
+	name = "Inf Jump",
+	callback = function(value)
+		Config.InfJump = value
+	end,
+})
+
+MiscTab:CreateToggle({
+	name = "Speed",
+	callback = function(value)
+		Config.SpeedEnabled = value
+	end,
+})
+
+MiscTab:CreateSlider({
+	name = "WalkSpeed",
+	range = { 16, 60 },
+	increment = 1,
+	currentValue = 24,
+	callback = function(value)
+		Config.CustomSpeed = value
+		Config.SprintSpeed = value
+	end,
+})
+
+UserInputService.JumpRequest:Connect(function()
+	if not Config.InfJump then return end
+	local char = getPlayerChar(player)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if Config.ESPEnabled then
+			updateESP()
+		end
+		task.wait(0.35)
+	end
+end)
+
+RunService.Heartbeat:Connect(function()
+	local char = getPlayerChar(player)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+
+	if Config.SpeedEnabled then
+		hum.WalkSpeed = Config.CustomSpeed
+	elseif Config.AutoSprint then
+		hum.WalkSpeed = hum.MoveDirection.Magnitude > 0.05 and Config.SprintSpeed or Config.NormalSpeed
+	end
+end)
